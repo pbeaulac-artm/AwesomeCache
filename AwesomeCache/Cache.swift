@@ -15,8 +15,8 @@ public enum CacheExpiry {
 /// The easiest way to implement a subclass is to override `objectForKey` and `setObject:forKey:expires:`,
 /// e.g. to modify values prior to reading/writing to the cache.
 open class Cache<T: NSCoding> {
-    open let name: String
-    open let cacheDirectory: URL
+    public let name: String
+    public let cacheDirectory: URL
 
     internal let cache = NSCache<NSString, CacheObject>() // marked internal for testing
     fileprivate let fileManager = FileManager()
@@ -133,9 +133,9 @@ open class Cache<T: NSCoding> {
 
         queue.sync {
             let keys = self.allKeys()
-            let all = keys.map(self.read).flatMap { $0 }
+            let all = keys.map(self.read).compactMap { $0 }
             let filtered = includeExpired ? all : all.filter { !$0.isExpired() }
-            objects = filtered.map { $0.value as? T }.flatMap { $0 }
+            objects = filtered.map { $0.value as? T }.compactMap { $0 }
         }
 
         return objects
@@ -223,8 +223,13 @@ open class Cache<T: NSCoding> {
         cache.setObject(object, forKey: key as NSString)
 
         // Write object to disk
-        let path = urlForKey(key).path
-        NSKeyedArchiver.archiveRootObject(object, toFile: path)
+        let url = urlForKey(key)
+        do {
+            let data = try NSKeyedArchiver.archivedData(withRootObject: object, requiringSecureCoding: false)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            NSLog("Caught error while archiving file at path %@: %@", url.path, String(describing: error))
+        }
     }
 
     fileprivate func read(_ key: String) -> CacheObject? {
@@ -236,10 +241,25 @@ open class Cache<T: NSCoding> {
         // Otherwise, read from disk
         let path = urlForKey(key).path
         if fileManager.fileExists(atPath: path) {
-            return _awesomeCache_unarchiveObjectSafely(path) as? CacheObject
+            return unarchiveObjectSafely(atPath: path)
         }
 
         return nil
+    }
+
+    // Decodes a cached object. Secure coding is disabled on purpose to keep reading files written by earlier versions.
+    // Corrupted files or unknown classes are reported as errors; they are logged and treated as a cache miss.
+    fileprivate func unarchiveObjectSafely(atPath path: String) -> CacheObject? {
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let unarchiver = try NSKeyedUnarchiver(forReadingFrom: data)
+            unarchiver.requiresSecureCoding = false
+            defer { unarchiver.finishDecoding() }
+            return try unarchiver.decodeTopLevelObject(forKey: NSKeyedArchiveRootObjectKey) as? CacheObject
+        } catch {
+            NSLog("Caught error while unarchiving file at path %@: %@", path, String(describing: error))
+            return nil
+        }
     }
 
     // Deletes an object from disk
@@ -253,7 +273,7 @@ open class Cache<T: NSCoding> {
 
     fileprivate func allKeys() -> [String] {
         let urls = try? self.fileManager.contentsOfDirectory(at: self.cacheDirectory, includingPropertiesForKeys: nil, options: [])
-        return urls?.flatMap { $0.deletingPathExtension().lastPathComponent } ?? []
+        return urls?.compactMap { $0.deletingPathExtension().lastPathComponent } ?? []
     }
 
     fileprivate func urlForKey(_ key: String) -> URL {
@@ -278,3 +298,7 @@ open class Cache<T: NSCoding> {
         }
     }
 }
+
+// All stored properties are immutable and disk access is serialized by `queue`, so a cache can be shared across concurrency domains.
+// The cached values (`T`) are not checked: they must be safe to share between threads.
+extension Cache: @unchecked Sendable {}

@@ -1,9 +1,8 @@
 # Awesome Cache
 
 [![Build Status](https://travis-ci.org/aschuch/AwesomeCache.svg)](https://travis-ci.org/aschuch/AwesomeCache)
-[![CocoaPods Compatible](https://img.shields.io/cocoapods/v/AwesomeCache.svg)](https://img.shields.io/cocoapods/v/AwesomeCache.svg)
-![Carthage compatible](https://img.shields.io/badge/Carthage-compatible-4BC51D.svg?style=flat)
-![Swift 3.0](https://img.shields.io/badge/Swift-3.0-orange.svg)
+![Swift Package Manager compatible](https://img.shields.io/badge/SPM-compatible-4BC51D.svg?style=flat)
+![Swift 6](https://img.shields.io/badge/Swift-6-orange.svg)
 ![Platform](https://img.shields.io/badge/platform-iOS%20%7C%20watchOS%20%7C%20tvOS-lightgrey.svg)
 
 Delightful on-disk cache (written in Swift).
@@ -31,7 +30,7 @@ AwesomeCache >= 3.0 is designed to have a sync API, making it easy to reason abo
 The internals of the cache use a concurrent dispatch queue, that syncs reads and writes for thread safety. In case a particular caching operation blocks your main thread for too long, consider offloading the read and write operations to a different thread.
 
 ```swift
-dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)) {
+DispatchQueue.global().async {
 	cache["name"] = "Alex"
 }
 ```
@@ -80,6 +79,7 @@ Current Swift compatibility breakdown:
 
 | Swift Version | Framework Version |
 | ------------- | ----------------- |
+| 6.0+          | 6.x               |
 | 3.0           | 5.x               |
 | 2.3           | 4.x               |
 | 2.2           | 3.x               |
@@ -88,39 +88,40 @@ Current Swift compatibility breakdown:
 
 ## Installation
 
-#### Carthage
+#### Swift Package Manager
 
-Add the following line to your [Cartfile](https://github.com/Carthage/Carthage/blob/master/Documentation/Artifacts.md#cartfile).
+Add the package to your `Package.swift` dependencies:
 
-```
-github "aschuch/AwesomeCache"
-```
-
-Then run `carthage update`.
-
-#### CocoaPods
-
-Add the following line to your Podfile.
-
-```
-pod "AwesomeCache", "~> 3.0"
+```swift
+.package(url: "https://github.com/aschuch/AwesomeCache.git", from: "6.0.0")
 ```
 
-Then run `pod install` with CocoaPods 0.36 or newer.
+Or in Xcode: **File > Add Package Dependencies…** and enter the repository URL.
 
 #### Manually
 
-Just drag and drop the two `.swift` files as well as the `NSKeyedUnarchiverWrapper.h/.m` files in the `AwesomeCache` folder into your project.
-If you are adding AwesomeCache to a Swift project, you also need to add an import for `NSKeyedUnarchiverWrapper.h` to your bridging header.
+Just drag and drop the two `.swift` files (`Cache.swift` and `CacheObject.swift`) in the `AwesomeCache` folder into your project.
+
+## Migrating to 6.0
+
+AwesomeCache 6.0 is a major update.
+
+* Requires Swift 6 (swift-tools-version 6.0) and iOS 17.6 / tvOS 17.6 / watchOS 10.6 / macOS 14.6 or later.
+* CocoaPods is no longer supported (the podspec was removed). Use Swift Package Manager.
+* The Objective-C `NSKeyedUnarchiverWrapper` was removed. The library is 100% Swift, no bridging header needed.
+* `Cache` is `@unchecked Sendable`: it is thread safe, but the compiler does not check `T`.
+* Files are now written atomically, and write errors are logged instead of silently ignored.
+* The on-disk format is unchanged: caches written by previous versions are still readable (the module must keep the name `AwesomeCache`).
+* Public API signatures are unchanged, except `name` and `cacheDirectory` which are now `public let` instead of `open let`.
 
 ## Tests
 
 Open the Xcode project and press `⌘-U` to run the tests.
 
-Alternatively, all tests can be run in the terminal using [xctool](https://github.com/facebook/xctool).
+Alternatively, run them in the terminal:
 
 ```bash
-xctool -scheme AwesomeCacheTests -sdk iphonesimulator test
+xcodebuild test -project Example.xcodeproj -scheme AwesomeCacheTests -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
 ## Contributing

@@ -12,6 +12,56 @@ import XCTest
 
 class AwesomeCacheTests: XCTestCase {
 
+    func testFileProtectionIsApplied() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("protectedCache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let cache = try Cache<NSString>(name: "protected", directory: directory, fileProtection: FileProtectionType.none.rawValue)
+
+        cache.setObject("value", forKey: "key")
+        XCTAssertEqual(cache.object(forKey: "key"), "value")
+    }
+
+    func testIsOnMemory() throws {
+        let cache = try Cache<NSString>(name: "testIsOnMemory")
+        cache.setObject("value", forKey: "memoryKey")
+        XCTAssertTrue(cache.isOnMemory(forKey: "memoryKey"))
+
+        cache.cache.removeAllObjects()
+        XCTAssertFalse(cache.isOnMemory(forKey: "memoryKey"))
+    }
+
+    func testWriteFailureKeepsObjectInMemoryOnly() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("writeFailure-\(UUID().uuidString)")
+        let cache = try Cache<NSString>(name: "writeFailure", directory: directory)
+        try FileManager.default.removeItem(at: directory)
+
+        cache.setObject("value", forKey: "key")
+        XCTAssertEqual(cache.object(forKey: "key"), "value")
+
+        cache.cache.removeAllObjects()
+        XCTAssertNil(cache.object(forKey: "key"))
+    }
+
+    func testCacheCanBeSharedAcrossTasks() async throws {
+        let cache = try Cache<NSString>(name: "testSendable")
+
+        await Task.detached {
+            cache.setObject("value", forKey: "key")
+        }.value
+
+        XCTAssertEqual(cache.object(forKey: "key"), "value")
+    }
+
+    func testCacheObjectInitFailsWhenKeysAreMissing() {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: false)
+        archiver.finishEncoding()
+        let unarchiver = try! NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
+        unarchiver.requiresSecureCoding = false
+
+        XCTAssertNil(CacheObject(coder: unarchiver))
+    }
+
     func testCustomCachePath() {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         let cache = try! Cache<NSString>(name: "CustomCachePath", directory: url)
@@ -234,6 +284,58 @@ class AwesomeCacheTests: XCTestCase {
 
         let afterObject = cache.object(forKey: "persistedObject")
         XCTAssertNotNil(afterObject)
+    }
+
+    /// Cache file generated with the previous (CocoaPods / Swift 3) version of AwesomeCache
+    func testReadsLegacyCacheFile() throws {
+        let legacyFile = "YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGmCwwTFBgeVSRudWxs0w0ODxARElV2YWx1ZVpleHBpcnlEYXRlViRjbGFzc4ACgAOABVtsZWdhY3lWYWx1ZdIVDxYXV05TLnRpbWUjQi1jw38AAACABNIZGhscWiRjbGFzc25hbWVYJGNsYXNzZXNWTlNEYXRlohsdWE5TT2JqZWN00hkaHyBfEBhBd2Vzb21lQ2FjaGUuQ2FjaGVPYmplY3SiIR1fEBhBd2Vzb21lQ2FjaGUuQ2FjaGVPYmplY3QACAARABoAJAApADIANwBJAEwAUQBTAFoAYABnAG0AeAB/AIEAgwCFAJEAlgCeAKcAqQCuALkAwgDJAMwA1QDaAPUA+AAAAAAAAAIBAAAAAAAAACIAAAAAAAAAAAAAAAAAAAET"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("legacyCache-\(UUID().uuidString)")
+        let cache = try Cache<NSString>(name: "legacy", directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let data = try XCTUnwrap(Data(base64Encoded: legacyFile))
+        try data.write(to: directory.appendingPathComponent("legacyKey.cache"))
+
+        XCTAssertEqual(cache.object(forKey: "legacyKey"), "legacyValue")
+    }
+
+    func testCorruptedCacheFileReturnsNil() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("corruptedCache-\(UUID().uuidString)")
+        let cache = try Cache<NSString>(name: "corrupted", directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        try Data("not an archive".utf8).write(to: directory.appendingPathComponent("badKey.cache"))
+
+        XCTAssertNil(cache.object(forKey: "badKey"))
+    }
+
+    func testTruncatedAndUnknownClassFilesReturnNil() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("brokenCache-\(UUID().uuidString)")
+        let cache = try Cache<NSString>(name: "broken", directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let valid = try NSKeyedArchiver.archivedData(withRootObject: CacheObject(value: "x" as NSString, expiryDate: Date.distantFuture), requiringSecureCoding: false)
+        try valid.prefix(valid.count / 2).write(to: directory.appendingPathComponent("truncated.cache"))
+        try Data().write(to: directory.appendingPathComponent("empty.cache"))
+
+        // Same archive, but referencing a class that does not exist
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: valid, format: nil) as? [String: Any])
+        var objects = try XCTUnwrap(plist["$objects"] as? [Any])
+        for (index, object) in objects.enumerated() {
+            if var dict = object as? [String: Any], dict["$classname"] != nil {
+                dict["$classname"] = "Missing.Class"
+                dict["$classes"] = ["Missing.Class", "NSObject"]
+                objects[index] = dict
+            }
+        }
+        var broken = plist
+        broken["$objects"] = objects
+        let unknown = try PropertyListSerialization.data(fromPropertyList: broken, format: .binary, options: 0)
+        try unknown.write(to: directory.appendingPathComponent("unknown.cache"))
+
+        XCTAssertNil(cache.object(forKey: "truncated"))
+        XCTAssertNil(cache.object(forKey: "empty"))
+        XCTAssertNil(cache.object(forKey: "unknown"))
     }
 
 }

@@ -22,3 +22,7 @@ DerivedData
 # Carthage
 Carthage/Checkouts
 Carthage/Build
+
+# SwiftPM
+.build/
+.swiftpm/
